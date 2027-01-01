@@ -48,6 +48,19 @@ QListWidget#nav::item:selected {{ background-color: {SIDEBAR_SEL};
                                  color: {GOLD};
                                  border-left: 3px solid {GOLD}; }}
 
+QLabel#sectionLbl {{ color: {DIM}; font-size: 10px; font-weight: bold;
+                   letter-spacing: 1px; padding: 4px 22px 2px 22px;
+                   border-top: 1px solid {BORDER}; }}
+QListWidget#profiles {{ background-color: {SIDEBAR_BG}; border: none;
+                       outline: none; padding: 2px 8px; }}
+QListWidget#profiles::item {{ color: {TEXT}; padding: 6px 14px;
+                             border-radius: 6px; margin: 1px 0; }}
+QListWidget#profiles::item:hover {{ background-color: {BG_HOVER}; }}
+QListWidget#profiles::item:selected {{ background-color: {SIDEBAR_SEL};
+                                      color: {GOLD}; }}
+QLabel#profileEmpty {{ color: {DIM}; font-size: 11px;
+                      padding: 6px 22px; }}
+
 /* ── Group boxes → cards ── */
 QGroupBox {{ color: {GOLD}; font-weight: bold; font-size: 13px;
             background-color: {BG_PANEL};

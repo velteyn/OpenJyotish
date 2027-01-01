@@ -31,6 +31,7 @@ from jhora.core.database import get_db, set_db_path
 from jhora.ephemeris.swe import SweEngine
 from jhora.io.atlas import (AtlasCity, AtlasReader, StaticAtlasReader,
                             open_default_atlas)
+from jhora.io import profiles as profile_store
 from jhora.io.jhd_parser import (JhdData, JhdFormat, delete_chart,
                                  export_chart_to_jhd, import_jhd_to_db,
                                  list_charts, load_chart_from_db, parse_jhd,
@@ -209,6 +210,32 @@ class MainWindow(QMainWindow):
         for w in (self.date_input, self.time_input, self.city_input):
             w.setMaximumWidth(200)
 
+        # Profile row: person's name + save/delete (profiles list lives in
+        # the sidebar; see _build_profiles_panel).
+        self._current_profile_id: Optional[int] = None
+        self.name_input = QLineEdit()
+        self.name_input.setPlaceholderText("Person's name")
+        self.name_input.setMaximumWidth(200)
+        self.name_input.textChanged.connect(self._update_profile_buttons)
+        self.profile_save_btn = QPushButton("Save Profile")
+        self.profile_save_btn.setFixedWidth(130)
+        self.profile_save_btn.setToolTip(
+            "Save this birth data as a profile (updates the profile with "
+            "the same name)")
+        self.profile_save_btn.clicked.connect(self._on_profile_save)
+        self.profile_delete_btn = QPushButton("Delete")
+        self.profile_delete_btn.setFixedWidth(80)
+        self.profile_delete_btn.setToolTip("Delete the saved profile with this name")
+        self.profile_delete_btn.clicked.connect(self._on_profile_delete)
+        self.profile_delete_btn.setVisible(False)
+        name_row = QHBoxLayout()
+        name_row.setSpacing(6)
+        name_row.addWidget(self.name_input)
+        name_row.addWidget(self.profile_save_btn)
+        name_row.addWidget(self.profile_delete_btn)
+        name_row.addStretch()
+
+        form.addRow("Name:", name_row)
         form.addRow("Date:", self.date_input)
         form.addRow("Time:", self.time_input)
         form.addRow("Sex:", sex_row)
@@ -612,7 +639,16 @@ class MainWindow(QMainWindow):
             self.nav_list.addItem(item)
         self.nav_list.currentRowChanged.connect(self.page_stack.setCurrentIndex)
         self.nav_list.setCurrentRow(0)
-        lay.addWidget(self.nav_list, 1)
+        # Fit the nav to its items so the profiles list gets the rest.
+        self.nav_list.setVerticalScrollBarPolicy(
+            Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.nav_list.setSizeAdjustPolicy(
+            QListWidget.SizeAdjustPolicy.AdjustToContents)
+        self.nav_list.setSizePolicy(QSizePolicy.Policy.Preferred,
+                                    QSizePolicy.Policy.Fixed)
+        lay.addWidget(self.nav_list)
+
+        lay.addWidget(self._build_profiles_panel(), 1)
 
         try:
             from jhora import __version__ as _ver
@@ -622,6 +658,174 @@ class MainWindow(QMainWindow):
         ver.setObjectName("versionLbl")
         lay.addWidget(ver)
         return rail
+
+    # --- Birth profiles ---
+
+    def _build_profiles_panel(self) -> QWidget:
+        """Sidebar list of saved people; a click loads and calculates."""
+        panel = QWidget()
+        lay = QVBoxLayout(panel)
+        lay.setContentsMargins(0, 8, 0, 0)
+        lay.setSpacing(2)
+        header = QLabel("PROFILES")
+        header.setObjectName("sectionLbl")
+        lay.addWidget(header)
+        self.profile_list = QListWidget()
+        self.profile_list.setObjectName("profiles")
+        self.profile_list.setToolTip(
+            "Saved people — click to load their birth data and calculate")
+        self.profile_list.itemClicked.connect(self._on_profile_selected)
+        self.profile_list.itemActivated.connect(self._on_profile_selected)
+        lay.addWidget(self.profile_list, 1)
+        self.profile_empty = QLabel(
+            "No profiles yet.\nEnter birth data and\nclick Save Profile.")
+        self.profile_empty.setObjectName("profileEmpty")
+        lay.addWidget(self.profile_empty)
+        self._refresh_profiles()
+        return panel
+
+    def _refresh_profiles(self):
+        """Reload the sidebar list, keeping the current profile selected."""
+        if not hasattr(self, "profile_list"):
+            return
+        try:
+            people = profile_store.list_profiles()
+        except Exception as e:
+            people = []
+            self.statusBar().showMessage(f"Could not load profiles: {e}")
+        self.profile_list.blockSignals(True)
+        self.profile_list.clear()
+        for p in people:
+            item = QListWidgetItem(p.name)
+            item.setData(Qt.ItemDataRole.UserRole, p.id)
+            place = f" · {p.city}" if p.city else ""
+            item.setToolTip(f"{p.year:04d}-{p.month:02d}-{p.day:02d} "
+                            f"{p.hour:02d}:{p.minute:02d}{place}")
+            self.profile_list.addItem(item)
+            if p.id == self._current_profile_id:
+                self.profile_list.setCurrentItem(item)
+        if self._current_profile_id is None:
+            self.profile_list.clearSelection()
+            self.profile_list.setCurrentRow(-1)
+        self.profile_list.blockSignals(False)
+        self.profile_empty.setVisible(not people)
+        self.profile_list.setVisible(bool(people))
+        self._update_profile_buttons()
+
+    def _update_profile_buttons(self, *_):
+        """Delete appears only when the Name matches a saved profile."""
+        if not hasattr(self, "profile_delete_btn"):
+            return
+        try:
+            saved = profile_store.find_profile(self.name_input.text())
+        except Exception:
+            saved = None
+        self.profile_delete_btn.setVisible(saved is not None)
+
+    def _profile_from_form(self) -> "profile_store.Profile":
+        qd = self.date_input.date()
+        qt = self.time_input.time()
+        tz = self.tz_input.text().strip()
+        lat_s = self.lat_input.text().strip()
+        lon_s = self.lon_input.text().strip()
+        if not tz or not lat_s or not lon_s:
+            raise ValueError("Fill in TZ, Lat and Lon before saving.")
+        return profile_store.Profile(
+            name=self.name_input.text().strip(),
+            year=qd.year(), month=qd.month(), day=qd.day(),
+            hour=qt.hour(), minute=qt.minute(), second=qt.second(),
+            tz=tz, latitude=float(lat_s), longitude=float(lon_s),
+            city=self.city_input.text().strip(),
+            sex="Male" if self.sex_male.isChecked() else "Female",
+            ayanamsa=self.ayanamsa_combo.currentText().lower(),
+            nodes=self.nodes_combo.currentText(),
+        )
+
+    def _fill_form_from_profile(self, p: "profile_store.Profile"):
+        self.name_input.setText(p.name)
+        self.date_input.setDate(QDate(p.year, p.month, p.day))
+        self.time_input.setTime(QTime(p.hour, p.minute, p.second))
+        if p.sex == "Female":
+            self.sex_female.setChecked(True)
+        elif p.sex == "Male":
+            self.sex_male.setChecked(True)
+        self.city_input.blockSignals(True)  # no city search popup
+        self.city_input.setText(p.city)
+        self.city_input.blockSignals(False)
+        self.city_results.setHidden(True)
+        self.tz_input.setText(p.tz)
+        self.lat_input.setText(f"{p.latitude:.4f}")
+        self.lon_input.setText(f"{p.longitude:.4f}")
+        for combo, value in ((self.ayanamsa_combo, p.ayanamsa),
+                             (self.nodes_combo, p.nodes)):
+            idx = combo.findText(value or "", Qt.MatchFlag.MatchFixedString)
+            if idx >= 0:
+                combo.setCurrentIndex(idx)
+        self.setWindowTitle(f"OpenJyotish — {p.name}")
+
+    def _on_profile_selected(self, item: QListWidgetItem):
+        profile_id = item.data(Qt.ItemDataRole.UserRole)
+        p = profile_store.get_profile(int(profile_id))
+        if p is None:
+            self._refresh_profiles()
+            return
+        self._current_profile_id = p.id
+        self.profile_list.setCurrentItem(item)
+        self._fill_form_from_profile(p)
+        self._on_calculate(land_on_chart=False)  # stay on the current page
+        self.statusBar().showMessage(f"Loaded profile: {p.name}")
+
+    def _on_profile_save(self):
+        name = self.name_input.text().strip()
+        if not name:
+            name, ok = QInputDialog.getText(
+                self, "Save Profile", "Person's name:",
+                text=self.city_input.text().strip())
+            name = name.strip()
+            if not ok or not name:
+                return
+            self.name_input.setText(name)
+        try:
+            p = self._profile_from_form()
+        except ValueError as e:
+            QMessageBox.warning(self, "Save Profile", str(e))
+            return
+        existing = profile_store.find_profile(name)
+        if existing is not None and existing.id != self._current_profile_id:
+            reply = QMessageBox.question(
+                self, "Save Profile",
+                f"A profile named '{existing.name}' already exists.\n"
+                f"Replace its birth data?",
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No)
+            if reply != QMessageBox.StandardButton.Yes:
+                return
+        p.id = existing.id if existing is not None else None
+        try:
+            profile_id = profile_store.save_profile(p)
+        except Exception as e:
+            QMessageBox.warning(self, "Save Profile", f"Could not save:\n{e}")
+            return
+        self._current_profile_id = profile_id
+        self._refresh_profiles()
+        self.setWindowTitle(f"OpenJyotish — {p.name}")
+        verb = "Updated" if existing is not None else "Saved"
+        self.statusBar().showMessage(f"{verb} profile: {p.name}")
+
+    def _on_profile_delete(self):
+        existing = profile_store.find_profile(self.name_input.text())
+        if existing is None:
+            self._update_profile_buttons()
+            return
+        reply = QMessageBox.question(
+            self, "Delete Profile", f"Delete the profile '{existing.name}'?",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No)
+        if reply != QMessageBox.StandardButton.Yes:
+            return
+        profile_store.delete_profile(int(existing.id))
+        if self._current_profile_id == existing.id:
+            self._current_profile_id = None
+        self._refresh_profiles()
+        self.statusBar().showMessage(f"Deleted profile: {existing.name}")
 
     def _create_menu_bar(self):
         menubar = self.menuBar()
@@ -690,6 +894,8 @@ class MainWindow(QMainWindow):
         self.lon_input.setText(f"{-data.longitude:.4f}")
         if data.city:
             self.city_input.setText(data.city)
+        if data.name:
+            self.name_input.setText(data.name)
         self.current_file = filepath
         self.setWindowTitle(f"OpenJyotish — {data.name}")
         if filepath:
@@ -718,6 +924,7 @@ class MainWindow(QMainWindow):
             )
             self.setWindowTitle(f"OpenJyotish — {name}")
             self.statusBar().showMessage(f"Saved to database (ID: {chart_id})")
+            self._refresh_profiles()
         except Exception as e:
             QMessageBox.warning(self, "Save Error", f"Could not save:\n{e}")
 
@@ -934,7 +1141,10 @@ class MainWindow(QMainWindow):
                   self.cmp_chart_a, self.cmp_chart_b):
             w.set_compact(checked)
 
-    def _on_calculate(self):
+    def _on_calculate(self, *_signal_args, land_on_chart: bool = True):
+        """Build the chart from the form. ``land_on_chart`` switches to the
+        Chart page afterwards (keyword-only: clicked(bool) passes a
+        positional arg); profile switching keeps the current page."""
         try:
             self._maybe_offer_ephemeris()
             qd = self.date_input.date()
@@ -995,7 +1205,8 @@ class MainWindow(QMainWindow):
             self._on_varga_show()
             self.statusBar().showMessage("Done")
             # Birth data lives on its own page now: land on the chart.
-            self.nav_list.setCurrentRow(2)
+            if land_on_chart:
+                self.nav_list.setCurrentRow(2)
         except Exception as e:
             import traceback
             detail = traceback.format_exc()
@@ -4880,6 +5091,9 @@ class MainWindow(QMainWindow):
                 self.lon_input.setText(f"{-data['longitude']:.4f}")
                 if data.get("city"):
                     self.city_input.setText(data["city"])
+                self.name_input.setText(data["name"])
+                self._current_profile_id = chart_id
+                self._refresh_profiles()
                 self.setWindowTitle(f"OpenJyotish — {data['name']}")
                 dialog.accept()
 
@@ -4895,6 +5109,9 @@ class MainWindow(QMainWindow):
             if reply == QMessageBox.StandardButton.Yes:
                 delete_chart(chart_id)
                 table.removeRow(row)
+                if self._current_profile_id == chart_id:
+                    self._current_profile_id = None
+                self._refresh_profiles()
 
         load_btn.clicked.connect(_load)
         delete_btn.clicked.connect(_delete)
