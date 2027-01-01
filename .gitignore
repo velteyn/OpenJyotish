@@ -7,6 +7,8 @@ docs/books/
 # GeoNames source data (large, downloaded by build_atlas.py)
 data/cities15000.txt
 data/cities15000.zip
+data/admin1CodesASCII.txt
+data/countryInfo.txt
 
 # SQLite working copy (untracked; seeded from data/jhora.seed.db on first run)
 data/jhora.db

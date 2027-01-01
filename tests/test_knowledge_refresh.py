@@ -90,7 +90,7 @@ class TestMigration:
         conn2 = db.get_db()
         cols = {row[1] for row in conn2.execute("PRAGMA table_info(knowledge_texts)")}
         assert "content_hash" in cols
-        assert conn2.execute("SELECT version FROM schema_version").fetchone()[0] == 2
+        assert conn2.execute("SELECT version FROM schema_version").fetchone()[0] == db.SCHEMA_VERSION
         # NULL hash counts as changed: next load refreshes the row.
         books = tmp_path / "books"
         books.mkdir()

@@ -13,7 +13,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 DB_NAME = "jhora.db"
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 3
 
 _db_path: Optional[Path] = None
 _connections: Dict[int, sqlite3.Connection] = {}
@@ -162,6 +162,10 @@ def _run_migrations(conn: sqlite3.Connection):
         _migrate_to_2(conn)
         conn.execute("UPDATE schema_version SET version = 2")
         conn.commit()
+    if version < 3:
+        _migrate_to_3(conn)
+        conn.execute("UPDATE schema_version SET version = 3")
+        conn.commit()
 
 
 def _migrate_to_2(conn: sqlite3.Connection):
@@ -169,6 +173,57 @@ def _migrate_to_2(conn: sqlite3.Connection):
     cols = {row[1] for row in conn.execute("PRAGMA table_info(knowledge_texts)")}
     if "content_hash" not in cols:
         conn.execute("ALTER TABLE knowledge_texts ADD COLUMN content_hash TEXT")
+
+
+def _migrate_to_3(conn: sqlite3.Connection):
+    """Add state/country names to the atlas, backfilled from the seed DB.
+
+    Cities are reference data (no personal content), so the names are
+    copied by id from the tracked jhora.seed.db when it has them. Without
+    a seed the columns stay empty and the UI shows the country code.
+    """
+    cols = {row[1] for row in conn.execute("PRAGMA table_info(cities)")}
+    if not cols:
+        return  # DB without an atlas (e.g. a prebuilt textbook DB)
+    for col in ("admin1", "country_name"):
+        if col not in cols:
+            conn.execute(f"ALTER TABLE cities ADD COLUMN {col} "
+                         f"TEXT NOT NULL DEFAULT ''")
+    seed = _find_seed(conn)
+    if seed is None:
+        return
+    try:
+        conn.execute("ATTACH DATABASE ? AS seed", (str(seed),))
+    except sqlite3.Error:
+        return
+    try:
+        seed_cols = {row[1] for row in
+                     conn.execute("PRAGMA seed.table_info(cities)")}
+        if {"admin1", "country_name"} <= seed_cols:
+            conn.execute("""
+                UPDATE main.cities SET
+                    admin1 = s.admin1,
+                    country_name = s.country_name
+                FROM seed.cities AS s
+                WHERE s.id = main.cities.id
+            """)
+            conn.commit()
+    except sqlite3.Error:
+        pass
+    finally:
+        conn.execute("DETACH DATABASE seed")
+
+
+def _find_seed(conn: sqlite3.Connection) -> Optional[Path]:
+    """The tracked seed DB next to this connection's file, if any."""
+    row = conn.execute("PRAGMA database_list").fetchone()
+    main_file = row[2] if row else ""
+    if not main_file:
+        return None
+    seed = Path(main_file).with_name("jhora.seed.db")
+    if not seed.is_file() or seed.resolve() == Path(main_file).resolve():
+        return None
+    return seed
 
 
 def _create_application_tables(conn: sqlite3.Connection):
@@ -254,7 +309,9 @@ def _create_all(conn: sqlite3.Connection):
             country TEXT NOT NULL,
             latitude REAL NOT NULL,
             longitude REAL NOT NULL,
-            tz_offset REAL NOT NULL
+            tz_offset REAL NOT NULL,
+            admin1 TEXT NOT NULL DEFAULT '',        -- state / province
+            country_name TEXT NOT NULL DEFAULT ''   -- e.g. 'United States'
         );
         CREATE VIRTUAL TABLE cities_fts USING fts5(
             name, ascii_name, country,
