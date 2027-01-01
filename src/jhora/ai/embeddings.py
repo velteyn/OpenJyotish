@@ -111,6 +111,11 @@ def _detect_provider(provider: str, base_url: str) -> tuple:
     """Auto-detect which LLM server is running."""
     import requests
 
+    # The Claude CLI has no embeddings endpoint: look for a local embedding
+    # server instead, else fall back to FTS5 keyword search.
+    if provider == "claude-cli":
+        provider, base_url = "auto", ""
+
     if provider == "auto":
         if base_url:
             # An explicit URL wins: probe it instead of localhost so remote

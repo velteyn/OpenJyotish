@@ -1,7 +1,10 @@
 """AI Chat Engine — connects to Ollama, LM Studio, Unsloth Studio for chart reading.
 
 All three services expose an OpenAI-compatible /v1/chat/completions endpoint.
-Only the base URL and default model differ between providers.
+Only the base URL and default model differ between providers. The
+``claude-cli`` provider instead runs the local Claude Code CLI as a
+subprocess (see ``jhora.ai.claude_cli``); it bypasses the server model
+resolution below entirely.
 
 The engine is model-resilient: it works regardless of which model the server
 has loaded. If the configured model is a placeholder or an embedding model, it
@@ -22,6 +25,7 @@ from typing import Callable, Generator, List, Optional, Tuple
 import requests
 
 from jhora.charts.chart import ChartData
+from jhora.ai import claude_cli
 from jhora.ai.prompts import (
     SYSTEM_PROMPT,
     CONVERSATION_SUMMARY_PROMPT,
@@ -50,6 +54,11 @@ PROVIDERS = {
     "custom": {
         "base_url": "http://localhost:8000/v1",
         "default_model": "model",
+    },
+    # Local Claude Code CLI (`claude -p`) — no server, no URL.
+    claude_cli.PROVIDER: {
+        "base_url": "",
+        "default_model": "default",
     },
 }
 
@@ -101,7 +110,8 @@ def normalize_base_url(base_url: str, provider: str = "") -> str:
     provider is known and the URL is a bare host:port (the classic
     'connection refused / 404' misconfiguration)."""
     b = (base_url or "").strip().rstrip("/")
-    if provider in PROVIDERS and provider != "custom":
+    if provider in PROVIDERS and provider not in ("custom",
+                                                  claude_cli.PROVIDER):
         from urllib.parse import urlsplit
         try:
             if b and not urlsplit(b).path:
@@ -547,6 +557,10 @@ class AiEngine:
         self._managed_instances: set = set()  # LM Studio instance ids WE loaded
         self._ensured_keys: set = set()  # preferred keys already ensured
 
+    @property
+    def _is_claude_cli(self) -> bool:
+        return self.config.provider == claude_cli.PROVIDER
+
     def _call(self, messages: List[dict], stream: bool = False) -> dict:
         url = f"{self.config.base_url.rstrip('/')}/chat/completions"
         payload = {
@@ -977,6 +991,17 @@ class AiEngine:
         switching off), so a loaded model wins.
         """
         prov = self.config.provider
+        if self._is_claude_cli:
+            if not claude_cli.find_binary():
+                return {"status": "offline", "model": "",
+                        "message": claude_cli.not_installed_message().strip(
+                            "\n- "),
+                        "available": [], "loaded": []}
+            model = (self.config.model or "").strip() or "default"
+            self.config.model = model
+            return {"status": "ok", "model": model,
+                    "message": f"Using Claude CLI ({model})",
+                    "available": list(claude_cli.MODELS), "loaded": []}
         base = (self.config.base_url
                 or PROVIDERS.get(prov, {}).get("base_url", "")).rstrip("/")
         try:
@@ -1041,6 +1066,8 @@ class AiEngine:
         instead — it governs even over a concrete ``config.model``.
         Returns None once a usable model is configured.
         """
+        if self._is_claude_cli:
+            return None  # the CLI resolves its own model
         pref = (self.config.preferred_model or "").strip()
         if (self.config.provider == "lmstudio" and self.config.auto_ensure
                 and pref and pref not in self._ensured_keys):
@@ -1071,6 +1098,8 @@ class AiEngine:
         fall back to ``_DEFAULT_CONTEXT_TOKENS``.
         """
         prov = self.config.provider
+        if self._is_claude_cli:
+            return claude_cli.CONTEXT_TOKENS
         model_id = (model_id or self.config.model) or ""
         base = (self.config.base_url
                 or PROVIDERS.get(prov, {}).get("base_url", "")).rstrip("/")
@@ -1123,6 +1152,12 @@ class AiEngine:
         """
         self._resolved = False
         self._retried_model = False
+        if self._is_claude_cli:
+            self._sync_context_length()
+            return claude_cli.stream_chat(
+                messages, model=self.config.model, on_token=on_token,
+                timeout=max(int(self.config.timeout or 0),
+                            claude_cli.DEFAULT_TIMEOUT))
         block = self._ensure_chat_model(on_token)
         if block is not None:
             return block
@@ -1178,6 +1213,10 @@ class AiEngine:
         Returns [{id, display, loaded, ctx}] (chat-capable entries only),
         loaded first. Empty list when unreachable — never raises.
         """
+        if self._is_claude_cli:
+            return [{"id": m, "display": m, "loaded": False,
+                     "ctx": claude_cli.CONTEXT_TOKENS}
+                    for m in claude_cli.MODELS]
         prov = self.config.provider
         base = (self.config.base_url
                 or PROVIDERS.get(prov, {}).get("base_url", "")).rstrip("/")
@@ -1204,6 +1243,15 @@ class AiEngine:
 
     def health_check(self) -> dict:
         """Check if the configured provider is reachable (and resolve a model)."""
+        if self._is_claude_cli:
+            info = claude_cli.health_check()
+            if info["ok"]:
+                self.config.model = (self.config.model or "").strip() \
+                    or "default"
+                info["model"] = self.config.model
+                self._sync_context_length()
+                info["context_tokens"] = self.config.max_context_tokens
+            return info
         try:
             url = f"{self.config.base_url.rstrip('/')}/models"
             resp = requests.get(url, timeout=5)
