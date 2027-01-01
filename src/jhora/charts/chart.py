@@ -141,6 +141,26 @@ class ChartBuilder:
         self.swe = swe or SweEngine()
 
     @staticmethod
+    def format_tz(east_hours: float) -> str:
+        """East-positive UTC offset (India = +5.5) → unambiguous tz text.
+
+        Whole minutes give '+HHMM' / '-HHMM' ('+0530', '-0500'); local mean
+        time offsets with fractional minutes keep them as '+HH:MM.mm'.
+        Never emits a signed decimal like '-5.0': ``_parse_tz`` reads those
+        in the JHD west-positive convention, so every decimal comes back
+        as UTC+ and western zones could not be expressed.
+        """
+        sign = "+" if east_hours >= 0 else "-"
+        minutes = round(abs(east_hours) * 60, 2)
+        h, m = int(minutes // 60), minutes - 60 * int(minutes // 60)
+        if abs(m - round(m)) < 1e-9:
+            m = int(round(m))
+            if m == 60:
+                h, m = h + 1, 0
+            return f"{sign}{h:02d}{m:02d}"
+        return f"{sign}{h:02d}:{m:05.2f}"
+
+    @staticmethod
     def _parse_tz(tz: str, ref: Optional[datetime] = None) -> float:
         """Parse timezone string to signed decimal hours.
         

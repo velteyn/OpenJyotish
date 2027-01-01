@@ -2794,10 +2794,10 @@ def muhurta(
         console.print("[red]Invalid date/time format. Use YYYY-MM-DD HH:MM[/red]")
         raise typer.Exit(1)
 
-    # _parse_tz returns negative for positive timezones; muhurta module expects positive.
+    # _parse_tz is west-positive; the muhurta module expects east-positive
+    # (negating, not abs(): western zones must stay negative).
     # The event date resolves historical DST for IANA zone names.
-    raw_tz = ChartBuilder._parse_tz(tz, dt)
-    tz_offset = -raw_tz if raw_tz < 0 else raw_tz
+    tz_offset = -ChartBuilder._parse_tz(tz, dt)
 
     def _parse_janma(value: Optional[str]):
         # --janma-nakshatra is honored only with --adjuncts so it never changes
