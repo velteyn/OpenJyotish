@@ -121,6 +121,7 @@ def _ensure_schema(conn: sqlite3.Connection):
     if cur.fetchone() is None:
         _create_all(conn)
         conn.execute("INSERT INTO schema_version VALUES (?)", (SCHEMA_VERSION,))
+        _ensure_profile_columns(conn)
         conn.commit()
         return
 
@@ -151,7 +152,31 @@ def _ensure_schema(conn: sqlite3.Connection):
         _create_guru_tables(conn)
         conn.commit()
 
+    _ensure_profile_columns(conn)
     _run_migrations(conn)
+
+
+# Birth-profile fields on saved charts (see jhora.io.profiles). Added by
+# column check rather than a schema version so it composes with any
+# version-gated migration; every ALTER is a no-op once present.
+_PROFILE_COLUMNS = (
+    ("sex", "TEXT DEFAULT ''"),
+    ("tz", "TEXT DEFAULT ''"),  # timezone exactly as typed in the form
+    ("nodes", "TEXT DEFAULT ''"),  # mean | true ('' = app default)
+)
+
+
+def _ensure_profile_columns(conn: sqlite3.Connection):
+    cols = {row[1] for row in conn.execute("PRAGMA table_info(charts)")}
+    if not cols:
+        return
+    changed = False
+    for name, decl in _PROFILE_COLUMNS:
+        if name not in cols:
+            conn.execute(f"ALTER TABLE charts ADD COLUMN {name} {decl}")
+            changed = True
+    if changed:
+        conn.commit()
 
 
 def _run_migrations(conn: sqlite3.Connection):
