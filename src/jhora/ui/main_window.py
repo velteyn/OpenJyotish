@@ -826,18 +826,14 @@ class MainWindow(QMainWindow):
         now = datetime.now()
         self.date_input.setDate(QDate(now.year, now.month, now.day))
         self.time_input.setTime(QTime(now.hour, now.minute, now.second))
-        # Auto-detect UTC offset from system
-        import time
-        is_dst = time.localtime().tm_isdst
-        utc_offset = -time.timezone / 3600  # time.timezone is seconds west of UTC
-        if is_dst > 0:
-            utc_offset += 1  # DST adds an hour eastward
-        # Format as signed decimal: UTC+X → -X.0
-        sign = "+" if utc_offset < 0 else "-"
-        self.tz_input.setText(f"{sign}{abs(utc_offset):.1f}")
+        # System UTC offset right now, DST included (east-positive hours).
+        local_off = now.astimezone().utcoffset()
+        utc_offset = local_off.total_seconds() / 3600 if local_off else 0.0
+        tz_text = ChartBuilder.format_tz(utc_offset)
+        self.tz_input.setText(tz_text)
         self.statusBar().showMessage(
             f"Filled: {now.strftime('%Y-%m-%d %H:%M:%S')} local, "
-            f"TZ = {sign}{abs(utc_offset):.1f} (UTC{'−' if utc_offset > 0 else '+'}{abs(utc_offset):.1f})"
+            f"TZ = {tz_text} (UTC{utc_offset:+g})"
         )
 
     def _init_atlas(self) -> Optional[AtlasReader | StaticAtlasReader]:
@@ -891,9 +887,8 @@ class MainWindow(QMainWindow):
         city: AtlasCity = item.data(Qt.ItemDataRole.UserRole)
         self.lat_input.setText(f"{city.latitude:.4f}")
         self.lon_input.setText(f"{city.longitude:.4f}")
-        jhora_tz = -city.tz_offset
-        sign = "+" if jhora_tz >= 0 else "-"
-        self.tz_input.setText(f"{sign}{abs(jhora_tz):.1f}")
+        # Atlas offsets are east-positive (India = +5.5).
+        self.tz_input.setText(ChartBuilder.format_tz(city.tz_offset))
         self.city_input.blockSignals(True)
         self.city_input.setText(city.name)
         self.city_input.blockSignals(False)
@@ -2754,8 +2749,8 @@ class MainWindow(QMainWindow):
         qt = self.muhurta_time.time()
         dt = datetime(qd.year(), qd.month(), qd.day(),
                       qt.hour(), qt.minute(), 0)
-        raw_tz = ChartBuilder._parse_tz(self.muhurta_tz.text().strip(), dt)
-        tz_offset = -raw_tz if raw_tz < 0 else raw_tz
+        # _parse_tz is west-positive; the muhurta module wants east-positive.
+        tz_offset = -ChartBuilder._parse_tz(self.muhurta_tz.text().strip(), dt)
         lat = float(self.muhurta_lat.text().strip())
         lon = float(self.muhurta_lon.text().strip())
         return dt, tz_offset, lat, lon
@@ -4825,6 +4820,19 @@ class MainWindow(QMainWindow):
 
     # --- Chart Browser ---
 
+    def _fill_form_from_saved_chart(self, data: dict):
+        """Load a charts-table row (File → Browse Charts) into the form."""
+        self.date_input.setDate(QDate(data["year"], data["month"], data["day"]))
+        th = data["time_hours"]
+        self.time_input.setTime(QTime(int(th), int((th % 1) * 60), 0))
+        # charts.tz_offset is east-positive (see _on_file_save).
+        self.tz_input.setText(ChartBuilder.format_tz(data["tz_offset"]))
+        self.lat_input.setText(f"{data['latitude']:.4f}")
+        self.lon_input.setText(f"{-data['longitude']:.4f}")
+        if data.get("city"):
+            self.city_input.setText(data["city"])
+        self.setWindowTitle(f"OpenJyotish — {data['name']}")
+
     def _on_chart_browse(self):
         charts = list_charts()
         if not charts:
@@ -4871,16 +4879,7 @@ class MainWindow(QMainWindow):
             chart_id = int(table.item(row, 4).text())
             data = load_chart_from_db(chart_id)
             if data:
-                self.date_input.setDate(QDate(data["year"], data["month"], data["day"]))
-                th = data["time_hours"]
-                self.time_input.setTime(QTime(int(th), int((th % 1) * 60), 0))
-                tz_sign = "+" if data["tz_offset"] >= 0 else "-"
-                self.tz_input.setText(f"{tz_sign}{abs(data['tz_offset']):.1f}")
-                self.lat_input.setText(f"{data['latitude']:.4f}")
-                self.lon_input.setText(f"{-data['longitude']:.4f}")
-                if data.get("city"):
-                    self.city_input.setText(data["city"])
-                self.setWindowTitle(f"OpenJyotish — {data['name']}")
+                self._fill_form_from_saved_chart(data)
                 dialog.accept()
 
         def _delete():
