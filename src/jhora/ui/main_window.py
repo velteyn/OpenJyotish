@@ -3900,6 +3900,7 @@ class MainWindow(QMainWindow):
         self._refresh_ai_model_items(select=preset.get("default_model", ""))
         if hasattr(self, "ai_base_url"):
             self.ai_base_url.setText(preset.get("base_url", ""))
+        self._apply_ai_provider_fields(provider)
         self._ai_history.clear()
         self._ai_transcript.clear()
         self._ai_stream = ""
@@ -3923,6 +3924,18 @@ class MainWindow(QMainWindow):
         if hasattr(self, "teach_thread_combo"):
             self._refresh_teach_threads()
 
+    def _apply_ai_provider_fields(self, provider: str):
+        """Grey out server-only settings for the Claude CLI provider."""
+        from jhora.ai import claude_cli
+        is_cli = provider == claude_cli.PROVIDER
+        for name in ("ai_base_url", "ai_preferred", "ai_ctx"):
+            widget = getattr(self, name, None)
+            if widget is not None:
+                widget.setEnabled(not is_cli)
+        if hasattr(self, "ai_base_url"):
+            self.ai_base_url.setPlaceholderText(
+                "not used — runs the local `claude` CLI" if is_cli else "")
+
     def _on_ai_health_check(self):
         self.ai_check_btn.setEnabled(False)
         self.ai_status.setText("Checking...")
@@ -3939,9 +3952,12 @@ class MainWindow(QMainWindow):
             except Exception:
                 detail = []
             previous = self.ai_model.currentText().strip()
+            from jhora.ai import claude_cli
+            is_cli = self.ai_provider.currentText() == claude_cli.PROVIDER
             self.ai_model.blockSignals(True)
             self.ai_model.clear()
-            self.ai_model.addItem("loaded")
+            if not is_cli:
+                self.ai_model.addItem("loaded")
             for m in detail:
                 if m["id"] and m["id"] != "loaded":
                     self.ai_model.addItem(m["id"])
@@ -3952,10 +3968,13 @@ class MainWindow(QMainWindow):
             elif result.get("model") in items:
                 self.ai_model.setCurrentText(result["model"])
             else:
-                self.ai_model.setCurrentText("loaded")
+                self.ai_model.setCurrentText(
+                    "default" if is_cli else "loaded")
             self.ai_model.blockSignals(False)
 
             status = f"OK — {len(result['models'])} models"
+            if is_cli:
+                status = "OK — " + result.get("message", "Claude CLI")
             live = [m for m in detail if m["loaded"]]
             if live:
                 status += " · loaded: " + ", ".join(
@@ -4540,8 +4559,18 @@ class MainWindow(QMainWindow):
         """Rebuild the Model combo: safe 'loaded' fallback first, then the
         supported slate. Partial keys resolve server-side (see engine)."""
         from jhora.ai.engine import SUPPORTED_MODELS
+        from jhora.ai import claude_cli
         self.ai_model.blockSignals(True)
         self.ai_model.clear()
+        if (hasattr(self, "ai_provider")
+                and self.ai_provider.currentText() == claude_cli.PROVIDER):
+            # Claude CLI: "default" follows the user's Claude Code setting;
+            # the family aliases resolve to the current model in the CLI.
+            self.ai_model.addItems(list(claude_cli.MODELS))
+            if select:
+                self.ai_model.setCurrentText(select)
+            self.ai_model.blockSignals(False)
+            return
         self.ai_model.addItem("loaded")
         for preset in SUPPORTED_MODELS:
             if preset["match"] not in ("loaded",):
@@ -4596,8 +4625,9 @@ class MainWindow(QMainWindow):
         else:
             base_url = {"ollama": "http://localhost:11434/v1",
                         "lmstudio": "http://localhost:1234/v1",
-                        "unsloth": "http://localhost:8000/v1"}.get(provider,
-                                                                   "http://localhost:11434/v1")
+                        "unsloth": "http://localhost:8000/v1",
+                        "claude-cli": ""}.get(provider,
+                                              "http://localhost:11434/v1")
         chart = self.chart_data if hasattr(self, "chart_data") else None
 
         self._teacher_worker = _TeacherWorker(

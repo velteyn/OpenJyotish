@@ -3002,7 +3002,7 @@ def ai(
     birthdata: str = typer.Argument(None, help="Birth data"),
     ayanamsa: str = typer.Option(DEFAULT_AYANAMSA, "--ayanamsa", "-a"),
     provider: str = typer.Option("ollama", "--provider", "-p",
-                                 help="AI provider: ollama, lmstudio, unsloth, custom"),
+                                 help="AI provider: ollama, lmstudio, unsloth, custom, claude-cli"),
     model: str = typer.Option("", "--model", "-m", help="Model name"),
     base_url: str = typer.Option("", "--url", help="Custom API base URL"),
     mode: str = typer.Option("interpret", "--mode",
@@ -3146,6 +3146,7 @@ def teach(
         "ollama": "http://localhost:11434/v1",
         "lmstudio": "http://localhost:1234/v1",
         "unsloth": "http://localhost:8000/v1",
+        "claude-cli": "",
     }.get(provider, "http://localhost:11434/v1")
 
     teacher = AiTeacher(provider=provider, base_url=base_url, model=model or "",
