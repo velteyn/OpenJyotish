@@ -18,7 +18,24 @@ class AtlasCity:
     latitude: float
     longitude: float
     tz_offset: float
-    country: str = ""
+    country: str = ""  # ISO code, e.g. "US"
+    state: str = ""  # GeoNames admin1 name, e.g. "Illinois"
+    country_name: str = ""  # e.g. "United States"
+
+    @property
+    def region(self) -> str:
+        """'Illinois, United States' — state and country, whichever exist.
+
+        Falls back to the ISO code when the atlas has no country name.
+        """
+        country = self.country_name or self.country
+        parts = [self.state, country]
+        return ", ".join(p for p in parts if p)
+
+    @property
+    def display_name(self) -> str:
+        """'Springfield, Illinois, United States'."""
+        return ", ".join(p for p in (self.name, self.region) if p)
 
 
 class AtlasReader:
@@ -33,38 +50,33 @@ class AtlasReader:
             return []
         sql = """
             SELECT c.name, c.ascii_name, c.country,
-                   c.latitude, c.longitude, c.tz_offset
+                   c.latitude, c.longitude, c.tz_offset,
+                   c.admin1, c.country_name
             FROM cities c
             JOIN cities_fts f ON c.id = f.rowid
             WHERE cities_fts MATCH ?
             ORDER BY rank
             LIMIT ?
         """
-        results = []
-        for row in self._db.execute(sql, (q, max_results)):
-            results.append(AtlasCity(
-                name=row["name"],
-                latitude=row["latitude"],
-                longitude=row["longitude"],
-                tz_offset=row["tz_offset"],
-                country=row["country"],
-            ))
-        return results
+        return [self._city(row)
+                for row in self._db.execute(sql, (q, max_results))]
+
+    @staticmethod
+    def _city(row) -> AtlasCity:
+        return AtlasCity(
+            name=row["name"],
+            latitude=row["latitude"],
+            longitude=row["longitude"],
+            tz_offset=row["tz_offset"],
+            country=row["country"],
+            state=row["admin1"] or "",
+            country_name=row["country_name"] or "",
+        )
 
     def load_all(self) -> List[AtlasCity]:
-        results = []
-        for row in self._db.execute(
-            "SELECT name, latitude, longitude, tz_offset, country "
-            "FROM cities ORDER BY name"
-        ):
-            results.append(AtlasCity(
-                name=row["name"],
-                latitude=row["latitude"],
-                longitude=row["longitude"],
-                tz_offset=row["tz_offset"],
-                country=row["country"],
-            ))
-        return results
+        return [self._city(row) for row in self._db.execute(
+            "SELECT name, latitude, longitude, tz_offset, country, "
+            "admin1, country_name FROM cities ORDER BY name")]
 
     def close(self):
         pass

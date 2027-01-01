@@ -873,7 +873,7 @@ class MainWindow(QMainWindow):
                 ns = "N" if city.latitude >= 0 else "S"
                 ew = "E" if city.longitude >= 0 else "W"
                 item_text = (
-                    f"{city.name}  —  "
+                    f"{city.display_name}  —  "
                     f"{abs(city.latitude):.2f}°{ns}  "
                     f"{abs(city.longitude):.2f}°{ew}  "
                     f"TZ={city.tz_offset:+.1f}h"
@@ -899,7 +899,7 @@ class MainWindow(QMainWindow):
         self.city_input.blockSignals(False)
         self.city_results.setHidden(True)
         self.statusBar().showMessage(
-            f"Selected: {city.name}  ({abs(city.latitude):.2f}°{'N' if city.latitude >= 0 else 'S'}, "
+            f"Selected: {city.display_name}  ({abs(city.latitude):.2f}°{'N' if city.latitude >= 0 else 'S'}, "
             f"{abs(city.longitude):.2f}°{'E' if city.longitude >= 0 else 'W'})  "
             f"TZ={city.tz_offset:+.1f}h"
         )

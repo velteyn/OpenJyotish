@@ -56,14 +56,18 @@ def seed_cities(db, from_path=None):
                 break
     src = sqlite3.connect(f"file:{from_path}?mode=ro", uri=True)
     try:
+        cols = {r[1] for r in src.execute("PRAGMA table_info(cities)")}
+        extra = ("admin1, country_name"
+                 if {"admin1", "country_name"} <= cols else "'', ''")
         rows = src.execute(
             "SELECT id, name, ascii_name, country, latitude, longitude,"
-            " tz_offset FROM cities").fetchall()
+            f" tz_offset, {extra} FROM cities").fetchall()
     finally:
         src.close()
     db.executemany(
         "INSERT OR IGNORE INTO cities (id, name, ascii_name, country,"
-        " latitude, longitude, tz_offset) VALUES (?, ?, ?, ?, ?, ?, ?)",
+        " latitude, longitude, tz_offset, admin1, country_name)"
+        " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
         rows)
     db.commit()
     return len(rows)
